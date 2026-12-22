@@ -5,16 +5,18 @@
 Provider chains, guard limits, sim-fills, dashboard and market-data detail.
 The README holds the short versions.
 
-## Three-LLM ensemble
+## Three LLM legs
 
 - **Claude** (Anthropic) — structural read. **Sonnet** via the Claude Agent SDK
   on your Pro plan's included usage for crucial bars, **Haiku** API otherwise and
   as fallback.
-- **Gemini** — execution fallback, via the Gemini **API**. Google retired the
-  individual-tier `gemini-cli` on 2026-06-18, so it is off by default.
-- **DeepSeek** — **advisory** risk audit.
+- **Execution** — proposes the action. NIM models first, the Gemini **API** chain
+  behind them (see below). Google retired the individual-tier `gemini-cli` on
+  2026-06-18, so it is off by default.
+- **Risk audit** — **advisory**. The file and class are still named after DeepSeek,
+  which used to run it.
 
-Each call is logged. DeepSeek's verdict is recorded for the `/decisions` view
+Each call is logged. The auditor's verdict is recorded for the `/decisions` view
 but no longer gates execution — the deterministic `final_check` rails are the
 sole safety authority. With no subscription token everything runs on the metered
 Haiku API.
@@ -66,8 +68,8 @@ them.
 
 ## Golden/death cross filter
 
-Entries require SMA 20/50 cross agreement on both the 15m and 1hr timeframes
-(trend-following discipline).
+Entries require the 15m SMA 20/50 cross to agree with the direction, and the 1hr
+cross not to contradict it (neutral passes; loosened 2026-07-22).
 
 ## Sim-fills
 
@@ -75,7 +77,7 @@ Entries require SMA 20/50 cross agreement on both the 15m and 1hr timeframes
 (an entry plus its pyramid adds, aggregated into one position before the LLMs
 ever see it), persisted across restarts in `sim_state` / `sim_positions` tables
 (the broker's cert sandbox cannot fill orders). Total size is bounded by
-`MAX_OPEN_CONTRACTS`, not by a separate lot count.
+`MAX_OPEN_CONTRACTS`, and new sim entries are also capped by the `MAX_POSITIONS` environment variable (default 5 lots).
 
 ## Dashboard and journal
 

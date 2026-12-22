@@ -1,0 +1,20 @@
+{
+ "final": {
+  "source": "docs/results.md: final snapshot 2026-11-18; re-priced result and control arm from tools_baseline.py",
+  "reporting_capital_usd": 25000,
+  "rows": [
+   {
+    "label": "LLM bot, as booked\n(account equity, open short included)",
+    "usd": 1027.46
+   },
+   {
+    "label": "LLM bot, fills re-priced with costs\n148 closed round trips",
+    "usd": -1264.18
+   },
+   {
+    "label": "EMA(9/21) cross control, same costs\n275 trades",
+    "usd": -3759.65
+   }
+  ]
+ }
+}

@@ -2,140 +2,61 @@
 
 # DOWTrade
 
-Paper-trading bot for Micro E-mini Dow futures (**MYM**). A three-LLM analysis
-pipeline proposes trades; a hard-coded Python safety layer has the final word
-before any order is placed.
+Language models trading Micro E-mini Dow futures (MYM) on paper, with a Python layer that can say no. The account ended **+$1,027**. Count only the closed trades and charge them slippage and commission, and it is **-$1,264**. A plain moving-average cross given the same bars and costs lost **$3,760**.
 
-> **Paper-only.** `PAPER_ONLY=True` and `BROKER_ENV="demo"` are hard-coded in
-> `src/config.py` and asserted at startup — the process refuses to run outside a
-> sandbox. No real money, no profitability claims. A learning/research scaffold.
+> **Stopped, and paper only.** The last snapshot is from 2026-11-18. `PAPER_ONLY=True` and `BROKER_ENV="demo"` are hard-coded in `src/config.py` and checked at startup. No real money, no profitability claim.
 
-## At a glance
+<img src="docs/img/final-pnl.png" width="760" alt="Booked equity was up $1,027; the closed trades re-priced with costs lost $1,264; the EMA cross control lost $3,760">
 
-| | |
-|---|---|
-| What I built | A 15-minute-bar trading bot. Three LLMs read the market; a Python safety layer can override them. |
-| Result | Risk-audit benchmark: both NIM models flagged 18/18 true violations, 0 false positives; Cloudflare mistral-small 9/18. |
-| Stack | Python 3.11+, FastAPI + Jinja2, SQLite, APScheduler, yfinance, Tastytrade cert sandbox; Claude, Gemini, NVIDIA NIM, Cloudflare Workers AI. |
-| Status | Research scaffold. Paper only. |
+None of these samples is large enough to be significant. The control arm tells me the models did better than a dumb rule on this stretch, which is a direction and nothing more. Details: [docs/results.md](docs/results.md).
 
-## How it works
+## One 15-minute bar
 
-```
-yfinance ^DJI bar ─▶ feature extraction (ATR-14, SMA-200, Donchian-20, swings)
-            │
-            ▼
-   1. Claude (Anthropic)     — structural read. Sonnet via subscription SDK on
-                               crucial bars (position open), else Haiku API
-   2. Gemini (API)           — action: open_long | open_short | close | add_pyramid | hold
-   3. Risk auditor (NVIDIA NIM / Workers AI) — advisory risk audit (recorded for /decisions; non-blocking)
-            │
-            ▼
-   4. Python final_check     — HARD override (daily-loss, size, stop, ATR bounds)
-   5. Golden/Death cross gate — SMA 20/50 on 15m AND 1hr must agree before entry
-            │
-            ▼
-   sim-fill (paper) ─▶ SQLite ─▶ FastAPI dashboard
+```mermaid
+flowchart TD
+    B["15m ^DJI bar + features"] --> C["structure read: Claude"]
+    C --> E["action: NIM models,<br/>then Gemini and other fallbacks"]
+    E -. "record only" .-> R["risk audit: gpt-oss and others"]
+    E --> X["cross filter<br/>SMA 20/50 on 15m and 1h"]
+    X --> F["final_check in Python"]
+    F --> S["simulated fill"]
+    S --> DB["SQLite + dashboard"]
 ```
 
-The Python layer is the single source of truth for safety. No LLM, env var, or
-config file can override the rails in `src/config.py`.
+The features are ATR-14, SMA-200, a 20-bar Donchian channel and swing points. The diagram is the path of a new entry. A `close` skips both gates. A pyramid add has its own path: it needs an open profit, the cross filter and the contract and add caps, but it does not go through `final_check`.
 
-## The engineering story
+The cross filter is a plain trend rule: the 15m trend must agree with the trade, and the 1h trend must not contradict it. The auditor's verdict is shown on `/decisions` but blocks nothing; it only repeated checks that code already makes.
 
-- **Symptom.** The structural feed went quiet and the bot stalled after the
-  **2026-06-19 quarterly futures roll**. The old feed read `MYM=F`, the
-  micro-future continuous symbol, which went dark at the roll.
-- **Fix.** The feed now reads the Dow index `^DJI` from yfinance. The index is
-  roll-proof. Orders are still placed as **MYM** on the broker.
-- **Measurement.** The risk-audit benchmark (synthetic violations plus real
-  bars) showed both NIM models flagging 18/18 true violations with no false
-  positives, against 9/18 for Cloudflare mistral-small.
-- **Cause of the Hugging Face leg.** The Hugging Face DeepSeek account has no
-  credit and returned 402 on every call. That leg was removed.
-- **Authority change.** DeepSeek's verdict is recorded for `/decisions` but no
-  longer gates execution. The deterministic `final_check` rails are the sole
-  safety authority.
-- **Open.** The cert account has no live-data entitlement (dxLink streaming is a
-  fallback only). The broker sandbox rejects order placement, so fills are
-  simulated.
+## Rails no model can change
 
-## Key features
+Module constants in `src/config.py`, not environment variables:
 
-- **Three-LLM ensemble** — Claude (structural), Gemini (execution fallback) and DeepSeek
-  (**advisory** risk audit). Each call is logged. No subscription token means
-  everything runs on the metered Haiku API.
-- **Hard safety layer** — `final_check` enforces max daily loss
-  (`MAX_DAILY_LOSS_USD`, $600), fixed risk per trade
-  (`FIXED_RISK_PER_TRADE_USD`, $250), max open contracts
-  (`MAX_OPEN_CONTRACTS`, 3), mandatory stop-loss, ATR-bounded stops, no
-  averaging down, flat-before-weekend.
-- **Golden/death cross filter** — entries require SMA 20/50 cross agreement on
-  both the 15m and 1hr timeframes.
-- **Sim-fills**, **dashboard** (zh-TW and English) and a **daily journal**.
+| Rail | Constant | Value |
+|---|---|---|
+| Daily loss limit | `MAX_DAILY_LOSS_USD` | $600 |
+| Risk per trade | `FIXED_RISK_PER_TRADE_USD` | $250 |
+| Open contracts | `MAX_OPEN_CONTRACTS` | 3 |
 
-Full detail (provider chains, NIM guard, timing, sim-fill persistence, dashboard
-pages): [docs/features.md](docs/features.md).
+Also: a mandatory stop, 1 to 3×ATR wide on new entries, no averaging down, flat before the weekend. `tests/test_readme_rails.py` fails if this table drifts from the code.
 
-## Market data and broker
+## Two things that happened
 
-- **Data:** yfinance 15m `^DJI` bars (polled every 60s), configurable via
-  `YF_DATA_SYMBOL` / `YF_HYDRATE_PERIOD`.
-- **Broker:** Tastytrade certification sandbox. Sim-fills stand in for order
-  submission.
+**The feed went dark at the futures roll.** After the 2026-06-19 quarterly roll the bot stalled: it read `MYM=F`, the continuous micro-future symbol, which stopped updating. It now reads the Dow index `^DJI`, which never rolls, and still places orders as MYM.
 
-Details: [docs/features.md](docs/features.md#market-data-and-broker).
+**I swapped models by measuring them.** On a risk-audit benchmark (planted violations plus real bars, not in this repo) both NIM models caught 18 of 18 with no false positives, against 9 of 18 for Cloudflare's mistral-small. The Hugging Face DeepSeek leg returned 402 on every call and was removed.
 
-## Build / run
+## Run it
 
 ```bash
-pip install -e ".[dev]"
-cp .env.example .env        # fill in API keys + cert credentials
-python -m src.main          # starts LiveRunner + dashboard on :8000
+pip install -e ".[dev]"     # Python 3.11+
+cp .env.example .env        # API keys and Tastytrade cert credentials
+python -m src.main          # bot and dashboard on 127.0.0.1:8000
+python -m pytest
 ```
 
-Required in `.env`: `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, and the
-`TASTYTRADE_CERT_*` sandbox credentials. See `.env.example`.
+`ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` and the `TASTYTRADE_CERT_*` sandbox credentials are needed. NIM, a self-hosted fallback, Cloudflare and Claude via subscription are optional: [docs/setup.md](docs/setup.md). Provider chains, timeouts and the dashboard are in [docs/features.md](docs/features.md).
 
-NVIDIA NIM, the self-hosted LLM fallback, Cloudflare Workers AI and Claude
-Sonnet via subscription are set up with optional keys and variables:
-[docs/setup.md](docs/setup.md).
-
-## Tests
-
-```bash
-python -m pytest                                   # all tests
-python -m pytest --cov=src --cov-report=term-missing
-```
-
-## Repo layout
-
-```
-src/
-├── config.py            # HARD-CODED safety rails + env Settings
-├── main.py              # entrypoint: LiveRunner thread + uvicorn dashboard
-├── live/
-│   ├── runner.py        # bar loop, LLM pipeline, sim-fills, cross gate
-│   └── yfinance_poller.py
-├── llm/                 # haiku_structural, gemini_execution, deepseek_risk
-│   └── prompts/
-├── data/                # bars, features, cross_filter
-├── broker/              # tastytrade client, models
-├── safety/              # guard layer
-├── sizing/              # risk-unit position sizing
-├── db/                  # schema.sql + repo (raw sqlite, no ORM)
-├── dashboard/           # FastAPI + Jinja2, i18n.py, static/theme.css
-├── journal/             # daily review (APScheduler)
-└── backtest/            # harness: final_check, compute_size, _PositionState
-tests/
-```
-
-## Limits and open items
-
-- The bot is paper only; it places no real orders.
-- The cert account has no live-data entitlement.
-- The broker sandbox rejects order placement for this account, so fills are
-  simulated.
+The broker sandbox rejects order placement for this account, so fills are simulated, and the cert account has no live-data entitlement.
 
 ## License
 

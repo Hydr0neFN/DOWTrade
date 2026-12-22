@@ -2,114 +2,61 @@
 
 # DOWTrade
 
-用來模擬交易微型道瓊期貨（**MYM**）的機器人。三組 LLM 組成的分析流程負責提出交易；訂單送出前，最後一關是寫死在 Python 裡的安全層，由它說了算。
+讓語言模型拿微型道瓊期貨（MYM）做模擬交易，後面再擺一層有否決權的 Python。帳戶最後是 **+$1,027**。只算已平倉的交易、再扣掉滑價和手續費，就變成 **-$1,264**。同一批 K 線、同一套成本，單純的均線交叉賠了 **$3,760**。
 
-> **僅限模擬交易。** `src/config.py` 裡寫死了 `PAPER_ONLY=True` 和 `BROKER_ENV="demo"`，啟動時會斷言檢查 — 不在 sandbox 裡，程式就拒絕執行。不碰真錢，不講獲利。純粹是學習與研究用的底架。
+> **已停止，僅限模擬。** 最後一次快照是 2026-11-18。`src/config.py` 寫死 `PAPER_ONLY=True` 和 `BROKER_ENV="demo"`，啟動時檢查。不碰真錢，也不敢說能賺錢。
 
-## 一覽
+<img src="docs/img/final-pnl.png" width="760" alt="帳面淨值多了 $1,027；已平倉交易扣成本後賠 $1,264；EMA 交叉對照組賠 $3,760">
 
-| | |
-|---|---|
-| 做了什麼 | 以 15 分鐘 K 線運作的交易機器人。三組 LLM 判讀行情，Python 安全層可以推翻它們。 |
-| 結果 | 風險審查基準測試：兩個 NIM 模型都抓出 18/18 個真實違規、0 誤報；Cloudflare mistral-small 只有 9/18。 |
-| 技術棧 | Python 3.11+、FastAPI + Jinja2、SQLite、APScheduler、yfinance、Tastytrade cert sandbox；Claude、Gemini、NVIDIA NIM、Cloudflare Workers AI。 |
-| 狀態 | 研究用底架。只跑模擬單。 |
+這幾個樣本都太小，談不上顯著。對照組只能說明這段期間模型做得比一條死規則好，看得出方向，僅此而已。細節見 [docs/results.zh-TW.md](docs/results.zh-TW.md)。
 
-## 運作方式
+## 一根 15 分鐘 K 線進來後怎麼處理
 
-```
-yfinance ^DJI bar ─▶ feature extraction (ATR-14, SMA-200, Donchian-20, swings)
-            │
-            ▼
-   1. Claude (Anthropic)     — structural read. Sonnet via subscription SDK on
-                               crucial bars (position open), else Haiku API
-   2. Gemini (API)           — action: open_long | open_short | close | add_pyramid | hold
-   3. Risk auditor (NVIDIA NIM / Workers AI) — advisory risk audit (recorded for /decisions; non-blocking)
-            │
-            ▼
-   4. Python final_check     — HARD override (daily-loss, size, stop, ATR bounds)
-   5. Golden/Death cross gate — SMA 20/50 on 15m AND 1hr must agree before entry
-            │
-            ▼
-   sim-fill (paper) ─▶ SQLite ─▶ FastAPI dashboard
+```mermaid
+flowchart TD
+    B["15m ^DJI K 線與特徵"] --> C["結構判讀：Claude"]
+    C --> E["決定動作：NIM 模型，<br/>再退到 Gemini 等備援"]
+    E -. "只記錄" .-> R["風險審查：gpt-oss 等"]
+    E --> X["交叉過濾<br/>15m 與 1h 的 SMA 20/50"]
+    X --> F["Python 的 final_check"]
+    F --> S["模擬成交"]
+    S --> DB["SQLite 與儀表板"]
 ```
 
-Python 這層負責安全，也只有它能改安全規則。任何 LLM、環境變數或設定檔都改不動 `src/config.py` 裡的防護。
+特徵包括 ATR-14、SMA-200、20 根 K 線的 Donchian 通道和波段高低點。圖裡畫的是新開倉的路徑。`close` 兩道關卡都不經過。加碼走另一條路：要有浮盈、通過交叉過濾、不超過口數和加碼次數上限，但不會進 `final_check`。
 
-## 遇到的問題與處理
+交叉過濾是一條單純的趨勢規則：15m 的趨勢要跟交易方向一致，1h 的趨勢不能相反。審查模型的裁決會顯示在 `/decisions`，但什麼都不擋，因為它檢查的東西程式本來就在檢查。
 
-- **症狀。** 2026-06-19 季度期貨轉倉之後，結構判讀的行情來源斷掉，機器人跟著停擺。舊來源用 `MYM=F`，也就是微型期貨的連續代碼，轉倉時就沒有報價了。
-- **處理。** 行情來源改讀 yfinance 上的道瓊指數 `^DJI`，指數不受轉倉影響。下單時仍然用 **MYM** 送到券商。
-- **量測。** 風險審查基準測試（合成違規加真實 K 線）中，兩個 NIM 模型都抓出 18/18 個真實違規、0 誤報；Cloudflare mistral-small 只有 9/18。
-- **Hugging Face 那段的原因。** 該帳號沒有額度，每次呼叫都回 402，所以整段拿掉。
-- **誰說了算。** DeepSeek 的裁決只記在 `/decisions`，已經不擋執行。真正把關的只有 `final_check` 這些固定規則。
-- **還沒解決的。** cert 帳號沒有即時行情權限（dxLink 串流只能當備援）。券商 sandbox 不接受下單，所以成交由模擬產生。
+## 模型改不動的防護
 
-## 主要特點
+寫在 `src/config.py` 的模組常數，環境變數蓋不掉：
 
-- **三 LLM 組合** — Claude（結構判讀）、Gemini（執行後備）、DeepSeek（**只給意見**的風險審查）。每次呼叫都有記錄。沒有訂閱 token 時，全部跑按量計費的 Haiku API。
-- **強制安全層** — `final_check` 會擋下超過每日最大虧損（`MAX_DAILY_LOSS_USD`，$600）、每筆交易固定風險（`FIXED_RISK_PER_TRADE_USD`，$250）、最大持倉口數（`MAX_OPEN_CONTRACTS`，3）的交易，也強制停損、把停損距離限制在 ATR 範圍、不准向下攤平、週末前平倉。
-- **黃金交叉／死亡交叉過濾** — 要在 15m 和 1hr 兩個週期上，SMA 20/50 的交叉方向一致才准進場。
-- **模擬成交**、**儀表板**（繁中與英文）與**每日日誌**。
+| 防護 | 常數 | 值 |
+|---|---|---|
+| 每日虧損上限 | `MAX_DAILY_LOSS_USD` | $600 |
+| 每筆風險 | `FIXED_RISK_PER_TRADE_USD` | $250 |
+| 最大持倉口數 | `MAX_OPEN_CONTRACTS` | 3 |
 
-細節（供應商順序、NIM 防護、時間設定、模擬部位保存、儀表板頁面）：
-[docs/features.zh-TW.md](docs/features.zh-TW.md)。
+另外還有：一定要設停損，新開倉的停損距離限 1 到 3×ATR，不准向下攤平，週末前平倉。這張表跟程式對不上時，`tests/test_readme_rails.py` 會失敗。
 
-## 市場數據與券商
+## 中途發生的兩件事
 
-- **數據：** yfinance 15m `^DJI` K 線，每 60 秒拉一次，可用 `YF_DATA_SYMBOL` / `YF_HYDRATE_PERIOD` 調整。
-- **券商：** Tastytrade certification sandbox。送單由模擬成交代替。
+**轉倉那天行情沒了。** 2026-06-19 季度轉倉後機器人停擺：它讀的是微型期貨連續代碼 `MYM=F`，轉倉後就沒再更新。現在改讀道瓊指數 `^DJI`，指數沒有轉倉這回事，下單仍然用 MYM。
 
-細節：[docs/features.zh-TW.md](docs/features.zh-TW.md#市場數據與券商)。
+**換模型靠量的。** 風險審查基準測試（埋入的違規加真實 K 線，測試本身不在這個 repo）裡，兩個 NIM 模型 18 題違規全抓到、沒有誤報，Cloudflare 的 mistral-small 只抓到 9 題。Hugging Face 上的 DeepSeek 每次呼叫都回 402，整段拿掉了。
 
-## 建置與執行
+## 怎麼跑
 
 ```bash
-pip install -e ".[dev]"
-cp .env.example .env        # fill in API keys + cert credentials
-python -m src.main          # starts LiveRunner + dashboard on :8000
+pip install -e ".[dev]"     # Python 3.11+
+cp .env.example .env        # API keys and Tastytrade cert credentials
+python -m src.main          # bot and dashboard on 127.0.0.1:8000
+python -m pytest
 ```
 
-`.env` 必填：`ANTHROPIC_API_KEY`、`GOOGLE_API_KEY`，以及 `TASTYTRADE_CERT_*`
-沙盒憑證。範例見 `.env.example`。
+必填的是 `ANTHROPIC_API_KEY`、`GOOGLE_API_KEY` 和 `TASTYTRADE_CERT_*` 沙盒憑證。NIM、自架備援、Cloudflare、訂閱版 Claude 都是選配，見 [docs/setup.zh-TW.md](docs/setup.zh-TW.md)。供應商順序、逾時和儀表板見 [docs/features.zh-TW.md](docs/features.zh-TW.md)。
 
-NVIDIA NIM、自架 LLM 後備、Cloudflare Workers AI、訂閱版 Claude Sonnet
-都是選配金鑰與變數，設定方式見 [docs/setup.zh-TW.md](docs/setup.zh-TW.md)。
-
-## 測試
-
-```bash
-python -m pytest                                   # all tests
-python -m pytest --cov=src --cov-report=term-missing
-```
-
-## 專案結構
-
-```
-src/
-├── config.py            # HARD-CODED safety rails + env Settings
-├── main.py              # entrypoint: LiveRunner thread + uvicorn dashboard
-├── live/
-│   ├── runner.py        # bar loop, LLM pipeline, sim-fills, cross gate
-│   └── yfinance_poller.py
-├── llm/                 # haiku_structural, gemini_execution, deepseek_risk
-│   └── prompts/
-├── data/                # bars, features, cross_filter
-├── broker/              # tastytrade client, models
-├── safety/              # guard layer
-├── sizing/              # risk-unit position sizing
-├── db/                  # schema.sql + repo (raw sqlite, no ORM)
-├── dashboard/           # FastAPI + Jinja2, i18n.py, static/theme.css
-├── journal/             # daily review (APScheduler)
-└── backtest/            # harness: final_check, compute_size, _PositionState
-tests/
-```
-
-## 限制與待辦
-
-- 只跑模擬單，不會下真單。
-- cert 帳號沒有即時行情權限。
-- 券商 sandbox 不接受這個帳號下單，所以成交都是模擬的。
+券商沙盒不接受這個帳號下單，所以成交是模擬的；cert 帳號也沒有即時行情權限。
 
 ## 授權
 
