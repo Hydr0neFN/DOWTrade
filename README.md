@@ -4,7 +4,7 @@
 
 Language models trading Micro E-mini Dow futures (MYM) on paper, with a Python layer that can say no. The account ended **+$1,027**. Count only the closed trades and charge them slippage and commission, and it is **-$1,264**. A plain moving-average cross given the same bars and costs lost **$3,760**.
 
-> **Stopped, and paper only.** The last snapshot is from 2026-11-18. `PAPER_ONLY=True` and `BROKER_ENV="demo"` are hard-coded in `src/config.py` and checked at startup. No real money, no profitability claim.
+> **Stopped, and paper only.** It was halted because only limited Gemini quota was available at the time. The last snapshot is from 2026-11-18. `PAPER_ONLY=True` and `BROKER_ENV="demo"` are hard-coded in `src/config.py` and checked at startup. No real money, no profitability claim.
 
 <img src="docs/img/final-pnl.png" width="760" alt="Booked equity was up $1,027; the closed trades re-priced with costs lost $1,264; the EMA cross control lost $3,760">
 
